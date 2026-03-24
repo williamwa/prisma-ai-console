@@ -15,11 +15,13 @@ AI-powered REPL console for Prisma ORM with natural language query generation
 npx prisma-ai-console
 ```
 
-The client path is **auto-detected** from your Prisma schema. It supports both **Prisma 6** and **Prisma 7**.
+Auto-detects your Prisma version and client path. Supports both **Prisma 6** and **Prisma 7**.
+
+For **Prisma 7**, set `DATABASE_URL` in your environment and ensure `prisma generate` has been run. The driver adapter (e.g. `@prisma/adapter-pg`) is auto-detected from your project's dependencies.
 
 - Optional flags:
   - `--client` or `-c`: Override the Prisma client path (auto-detected if not provided)
-  - `--schema` or `-s`: Set schema file location for AI features (default: `./prisma/schema.prisma`)
+  - `--schema` or `-s`: Set schema file location (default: `./prisma/schema.prisma`)
 
 ```bash
 # Prisma 6 (auto-detected, or explicit)
