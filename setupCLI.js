@@ -9,7 +9,6 @@ const options = commandLineArgs([
     name: "client",
     alias: "c",
     type: String,
-    defaultValue: "./node_modules/@prisma/client",
   },
   {
     name: "schema",
@@ -45,8 +44,10 @@ const usage = commandLineUsage([
         alias: "c",
         type: String,
         typeLabel: "{underline path}",
-        description: "Path to the Prisma generated client",
-        defaultValue: path.join(__dirname, "./node_modules/@prisma/client"),
+        description:
+          "Path to the Prisma generated client (auto-detected from schema if not provided). " +
+          "Prisma 6: ./node_modules/@prisma/client, " +
+          "Prisma 7: ./generated/prisma/client",
       },
       {
         name: "schema",
@@ -70,14 +71,6 @@ const usage = commandLineUsage([
     ],
   },
 ]);
-
-if (!options?.client) {
-  console.log(chalk.red("ERROR: Client cannot be empty."));
-  console.log(
-    chalk.red("Either provide a path to the client or omit the flag")
-  );
-  process.exit(1);
-}
 
 if (options?.help) {
   console.log(usage);
