@@ -15,9 +15,18 @@ AI-powered REPL console for Prisma ORM with natural language query generation
 npx prisma-ai-console
 ```
 
-Auto-detects your Prisma version and client path. Supports both **Prisma 6** and **Prisma 7**.
+Auto-detects your Prisma version and client path. Supports both **Prisma 6** and **Prisma 7** (with either the `prisma-client` or the `prisma-client-js` generator). Requires Node.js 20.19+ (22.18+ recommended).
 
-For **Prisma 7**, set `DATABASE_URL` in your environment and ensure `prisma generate` has been run. The driver adapter (e.g. `@prisma/adapter-pg`) is auto-detected from your project's dependencies.
+For **Prisma 7**, set `DATABASE_URL` (a `.env` file in the current directory is loaded automatically) and make sure `prisma generate` has been run. The driver adapter is auto-detected from your project's dependencies:
+
+| Provider | Adapters (first installed wins) |
+| --- | --- |
+| PostgreSQL / CockroachDB | `@prisma/adapter-pg`, `@prisma/adapter-neon` |
+| MySQL | `@prisma/adapter-mariadb`, `@prisma/adapter-planetscale` |
+| SQLite | `@prisma/adapter-better-sqlite3`, `@prisma/adapter-libsql` |
+| SQL Server | `@prisma/adapter-mssql` |
+
+Inside the console, `prisma` is your client instance and `Prisma` is the generated namespace (error classes, `Prisma.sql`, etc.).
 
 - Optional flags:
   - `--client` or `-c`: Override the Prisma client path (auto-detected if not provided)
@@ -42,13 +51,15 @@ Set your API key as an environment variable:
 ```bash
 # For OpenAI
 export OPENAI_API_KEY=your-api-key-here
+export OPENAI_MODEL=gpt-6.1-terra                 # Optional, this is the default
 
 # Or for Anthropic Claude
 export ANTHROPIC_API_KEY=your-api-key-here
+export ANTHROPIC_MODEL=claude-sonnet-5-5          # Optional, this is the default
 
 # Or for OpenRouter (supports multiple models)
 export OPENROUTER_API_KEY=your-api-key-here
-export OPENROUTER_MODEL=anthropic/claude-3.5-sonnet  # Optional, defaults to claude-3.5-sonnet
+export OPENROUTER_MODEL=anthropic/claude-sonnet-5.5  # Optional, this is the default
 ```
 
 If multiple keys exist, OpenRouter will be used first, then OpenAI, then Anthropic.

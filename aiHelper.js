@@ -61,6 +61,24 @@ await prisma.user.findMany({
 Generate the command:`;
 }
 
+const DEFAULT_MODELS = {
+  openrouter: "anthropic/claude-sonnet-5.5",
+  openai: "gpt-6.1-terra",
+  anthropic: "claude-sonnet-5-5",
+};
+
+// Generous enough for complex queries and for reasoning models,
+// which spend part of the budget before emitting the answer.
+const MAX_OUTPUT_TOKENS = 4096;
+
+/**
+ * Strips markdown code fences the model may wrap around the command.
+ */
+function cleanCommand(text) {
+  const fenced = text.match(/```[\w-]*\n?([\s\S]*?)```/);
+  return (fenced ? fenced[1] : text).trim();
+}
+
 /**
  * Calls an LLM API to generate Prisma commands
  * @param {string} prompt - The formatted prompt
@@ -83,14 +101,13 @@ async function callLLM(prompt) {
       headers: {
         "Content-Type": "application/json",
         "Authorization": `Bearer ${process.env.OPENROUTER_API_KEY}`,
-        "HTTP-Referer": "https://github.com/prisma-console",
-        "X-Title": "Prisma Console AI",
+        "HTTP-Referer": "https://github.com/williamwa/prisma-ai-console",
+        "X-Title": "Prisma AI Console",
       },
       body: JSON.stringify({
-        model: process.env.OPENROUTER_MODEL || "anthropic/claude-3.5-sonnet",
+        model: process.env.OPENROUTER_MODEL || DEFAULT_MODELS.openrouter,
         messages: [{ role: "user", content: prompt }],
-        temperature: 0.3,
-        max_tokens: 500,
+        max_tokens: MAX_OUTPUT_TOKENS,
       }),
     });
 
@@ -112,10 +129,10 @@ async function callLLM(prompt) {
         Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
       },
       body: JSON.stringify({
-        model: "gpt-4o-mini",
+        model: process.env.OPENAI_MODEL || DEFAULT_MODELS.openai,
         messages: [{ role: "user", content: prompt }],
-        temperature: 0.3,
-        max_tokens: 500,
+        // Newer OpenAI models reject `max_tokens` and custom temperatures
+        max_completion_tokens: MAX_OUTPUT_TOKENS,
       }),
     });
 
@@ -138,8 +155,8 @@ async function callLLM(prompt) {
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify({
-        model: "claude-3-5-sonnet-20241022",
-        max_tokens: 500,
+        model: process.env.ANTHROPIC_MODEL || DEFAULT_MODELS.anthropic,
+        max_tokens: MAX_OUTPUT_TOKENS,
         messages: [{ role: "user", content: prompt }],
       }),
     });
@@ -150,7 +167,11 @@ async function callLLM(prompt) {
     }
 
     const data = await response.json();
-    return data.content[0].text.trim();
+    return data.content
+      .filter((block) => block.type === "text")
+      .map((block) => block.text)
+      .join("")
+      .trim();
   }
 
   throw new Error("No supported LLM API key found");
@@ -190,14 +211,8 @@ function createAIFunction(replServer, schemaPath) {
       const prompt = generatePrompt(schema, query);
       const command = await callLLM(prompt);
 
-      // Clean up the response (remove code fences if present)
-      let cleanCommand = command
-        .replace(/```javascript\n?/g, "")
-        .replace(/```js\n?/g, "")
-        .trim();
-
       console.log("\n✨ Generated command:");
-      console.log(chalk.cyan(cleanCommand));
+      console.log(chalk.cyan(cleanCommand(command)));
       console.log("\n💡 Copy and paste to execute\n");
     } catch (error) {
       console.error("❌ Error generating command:", error.message);
@@ -216,22 +231,15 @@ function createAIFunction(replServer, schemaPath) {
       const prompt = generatePrompt(schema, query);
       const command = await callLLM(prompt);
 
-      // Clean up the response
-      let cleanCommand = command
-        .replace(/```javascript\n?/g, "")
-        .replace(/```js\n?/g, "")
-        .replace(/```\n?/g, "")
-        .trim();
+      const code = cleanCommand(command);
 
-      console.log(`\n✨ Generated: ${cleanCommand}`);
+      console.log(`\n✨ Generated: ${code}`);
       console.log("🚀 Executing...\n");
 
-      lastCommand = cleanCommand;
-      
       // Execute the command using REPL eval for async support
       if (replServer && replServer.eval) {
         return new Promise((resolve, reject) => {
-          replServer.eval(cleanCommand, replServer.context, 'repl', (err, result) => {
+          replServer.eval(code, replServer.context, 'repl', (err, result) => {
             if (err) {
               console.error("❌ Error:", err.message);
               resolve(null);
@@ -242,7 +250,7 @@ function createAIFunction(replServer, schemaPath) {
         });
       }
       // Fallback to direct eval (won't support await)
-      return eval(cleanCommand);
+      return eval(code);
     } catch (error) {
       console.error("❌ Error:", error.message);
       return null;

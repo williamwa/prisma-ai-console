@@ -1,6 +1,6 @@
 {
   "name": "prisma-ai-console",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "AI-powered REPL console for Prisma ORM with natural language query generation",
   "main": "app.js",
   "repository": {
@@ -18,9 +18,9 @@
   "license": "ISC",
   "dependencies": {
     "chalk": "^4.1.2",
-    "command-line-args": "^5.2.1",
-    "command-line-usage": "^6.1.3",
-    "pretty-repl": "^3.1.1"
+    "command-line-args": "^6.0.2",
+    "command-line-usage": "^7.0.4",
+    "pretty-repl": "^4.0.2"
   },
   "keywords": [
     "prisma",
@@ -31,5 +31,8 @@
     "llm",
     "natural-language",
     "query-generation"
-  ]
+  ],
+  "engines": {
+    "node": ">=20.19"
+  }
 }

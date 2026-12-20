@@ -2,25 +2,16 @@
 const repl = require("pretty-repl");
 const path = require("path");
 const fs = require("fs");
+const util = require("util");
+const url = require("url");
 const chalk = require("chalk");
 
-// Load .env from cwd if it exists
+// Load .env from cwd if it exists (existing env vars take precedence)
 const envPath = path.join(process.cwd(), ".env");
 if (fs.existsSync(envPath)) {
-  for (const line of fs.readFileSync(envPath, "utf-8").split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const eqIdx = trimmed.indexOf("=");
-    if (eqIdx === -1) continue;
-    const key = trimmed.slice(0, eqIdx).trim();
-    let val = trimmed.slice(eqIdx + 1).trim();
-    // Strip surrounding quotes
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-      val = val.slice(1, -1);
-    }
-    if (!process.env[key]) {
-      process.env[key] = val;
-    }
+  const parsed = util.parseEnv(fs.readFileSync(envPath, "utf-8"));
+  for (const [key, val] of Object.entries(parsed)) {
+    if (process.env[key] === undefined) process.env[key] = val;
   }
 }
 
@@ -107,11 +98,31 @@ function detectPrismaSetup(clientOption, schemaPath) {
 }
 
 /**
- * Loads PrismaClient for Prisma 6 (classic require from node_modules).
+ * Reads the datasource provider (postgresql, mysql, sqlite, ...) from the schema.
  */
-function loadPrisma6(clientPath) {
-  const { PrismaClient } = require(clientPath);
-  return new PrismaClient();
+function getProviderFromSchema(schemaPath) {
+  try {
+    const content = fs.readFileSync(schemaPath, "utf-8");
+    const match = content.match(
+      /datasource\s+\w+\s*\{[^}]*provider\s*=\s*"([^"]+)"[^}]*\}/s
+    );
+    if (match) return match[1] === "postgres" ? "postgresql" : match[1];
+  } catch (_) {}
+  return null;
+}
+
+/**
+ * Reads the major version of an installed package directory, or null.
+ */
+function getPackageMajor(pkgDir) {
+  try {
+    const { version } = JSON.parse(
+      fs.readFileSync(path.join(pkgDir, "package.json"), "utf-8")
+    );
+    return parseInt(version.split(".")[0], 10);
+  } catch (_) {
+    return null;
+  }
 }
 
 /**
@@ -132,53 +143,35 @@ function extractBalancedBlock(content, startIdx) {
 }
 
 /**
- * Adapter package names by database provider, in priority order.
+ * Driver adapters by database provider, in priority order.
+ * `makeArgs` builds the constructor arguments from DATABASE_URL.
  */
 const ADAPTER_MAP = {
   postgresql: [
-    "@prisma/adapter-pg",
-    "@prisma/adapter-neon",
-    "@prisma/adapter-pg-lite",
+    { pkg: "@prisma/adapter-pg", makeArgs: (url) => [{ connectionString: url }] },
+    { pkg: "@prisma/adapter-neon", makeArgs: (url) => [{ connectionString: url }] },
   ],
-  cockroachdb: ["@prisma/adapter-pg"],
-  mysql: ["@prisma/adapter-mysql2", "@prisma/adapter-planetscale"],
-  sqlite: ["@prisma/adapter-better-sqlite3", "@prisma/adapter-libsql"],
+  mysql: [
+    // The mariadb driver only accepts the mariadb:// scheme
+    { pkg: "@prisma/adapter-mariadb", makeArgs: (url) => [url.replace(/^mysql:/, "mariadb:")] },
+    { pkg: "@prisma/adapter-planetscale", makeArgs: (url) => [{ url }] },
+  ],
+  sqlite: [
+    { pkg: "@prisma/adapter-better-sqlite3", makeArgs: (url) => [{ url }] },
+    { pkg: "@prisma/adapter-libsql", makeArgs: (url) => [{ url }] },
+  ],
+  sqlserver: [
+    { pkg: "@prisma/adapter-mssql", makeArgs: (url) => [url] },
+  ],
 };
+ADAPTER_MAP.cockroachdb = ADAPTER_MAP.postgresql;
 
 /**
- * Finds and loads the appropriate driver adapter for Prisma 7.
+ * Finds the installed driver adapter for the provider and instantiates it.
  */
-function loadAdapter(provider, projectDir) {
-  const candidates = ADAPTER_MAP[provider] || ADAPTER_MAP["postgresql"];
+function createAdapter(provider, projectDir) {
+  const candidates = ADAPTER_MAP[provider] || ADAPTER_MAP.postgresql;
 
-  for (const pkg of candidates) {
-    try {
-      const adapterPath = path.join(projectDir, "node_modules", pkg);
-      const mod = require(adapterPath);
-      // Each adapter exports a class like PrismaPg, PrismaMySQL2, PrismaBetterSqlite3, etc.
-      const adapterClass = Object.values(mod).find(
-        (v) => typeof v === "function" && v.name && v.name.startsWith("Prisma")
-      );
-      if (adapterClass) {
-        console.log(chalk.green(`Using adapter: ${pkg}`));
-        return { adapterClass, pkg };
-      }
-    } catch (_) {}
-  }
-
-  console.log(
-    chalk.red(
-      `No compatible driver adapter found for provider "${provider}".\n` +
-      `Please install one: npm install ${(candidates[0] || "@prisma/adapter-pg")}`
-    )
-  );
-  process.exit(1);
-}
-
-/**
- * Creates an adapter instance with the DATABASE_URL.
- */
-function createAdapterInstance(adapterClass, pkg, provider) {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) {
     console.log(
@@ -187,17 +180,54 @@ function createAdapterInstance(adapterClass, pkg, provider) {
     process.exit(1);
   }
 
-  if (pkg.includes("sqlite") || pkg.includes("libsql")) {
-    return new adapterClass({ url: connectionString });
+  for (const { pkg, makeArgs } of candidates) {
+    let mod;
+    try {
+      mod = require(path.join(projectDir, "node_modules", pkg));
+    } catch (_) {
+      continue;
+    }
+    // Each adapter exports a class like PrismaPg, PrismaMariaDb, PrismaBetterSqlite3, ...
+    const AdapterClass = Object.values(mod).find(
+      (v) => typeof v === "function" && v.name && v.name.startsWith("Prisma")
+    );
+    if (AdapterClass) {
+      console.log(chalk.green(`Using adapter: ${pkg}`));
+      return new AdapterClass(...makeArgs(connectionString));
+    }
   }
-  return new adapterClass({ connectionString });
+
+  console.log(
+    chalk.red(
+      `No compatible driver adapter found for provider "${provider}".\n` +
+      `Please install one: npm install ${candidates[0].pkg}`
+    )
+  );
+  process.exit(1);
 }
 
 /**
- * Loads PrismaClient for Prisma 7 by extracting config from generated class.ts
- * and using the @prisma/client runtime directly.
+ * Loads PrismaClient from node_modules (`prisma-client-js` generator).
+ * Prisma 7+ requires a driver adapter even with this generator.
  */
-function loadPrisma7(generatedDir) {
+function loadClassicClient(clientPath, schemaPath) {
+  const { PrismaClient, Prisma } = require(clientPath);
+  const major = getPackageMajor(clientPath);
+  if (major !== null && major >= 7) {
+    const provider = getProviderFromSchema(schemaPath) || "postgresql";
+    const adapter = createAdapter(provider, process.cwd());
+    return { prisma: new PrismaClient({ adapter }), Prisma };
+  }
+  return { prisma: new PrismaClient(), Prisma };
+}
+
+/**
+ * Fallback loader for the Prisma 7 `prisma-client` generator: extracts the config
+ * from the generated internal/class.ts and builds the client class through the
+ * @prisma/client runtime. Used when the generated TypeScript can't be imported
+ * natively (e.g. custom importFileExtension or older Node versions).
+ */
+function loadPrisma7ClassLegacy(generatedDir) {
   const projectDir = process.cwd();
   const classFile = path.join(generatedDir, "internal/class.ts");
 
@@ -271,39 +301,87 @@ function loadPrisma7(generatedDir) {
   );
   const PrismaClient = runtime.getPrismaClient(config);
 
-  // 6. Find and create the adapter
-  const { adapterClass, pkg } = loadAdapter(provider, projectDir);
-  const adapter = createAdapterInstance(adapterClass, pkg, provider);
+  return { PrismaClient, provider };
+}
 
+/**
+ * Loads PrismaClient for the Prisma 7 `prisma-client` generator.
+ * Imports the generated client.ts natively (Node >= 22.18 strips types),
+ * falling back to the legacy class.ts parser if that fails.
+ */
+async function loadPrisma7(generatedDir, schemaPath) {
+  const clientFile = path.join(generatedDir, "client.ts");
+  let PrismaClient, Prisma, provider;
+
+  if (fs.existsSync(clientFile)) {
+    try {
+      // Silence the one-off type-stripping ExperimentalWarning on older Node
+      const origEmit = process.emitWarning;
+      process.emitWarning = (w, ...rest) =>
+        String(w).includes("Type Stripping") ? undefined : origEmit.call(process, w, ...rest);
+      try {
+        ({ PrismaClient, Prisma } = await import(url.pathToFileURL(clientFile).href));
+      } finally {
+        process.emitWarning = origEmit;
+      }
+    } catch (err) {
+      if (process.env.DEBUG) console.log(chalk.gray(`Native import failed: ${err.message}`));
+    }
+  }
+
+  if (!PrismaClient) {
+    ({ PrismaClient, provider } = loadPrisma7ClassLegacy(generatedDir));
+  }
+  provider = provider || getProviderFromSchema(schemaPath) || "postgresql";
+
+  const adapter = createAdapter(provider, process.cwd());
   console.log(chalk.green("Prisma 7 client loaded successfully"));
-  return new PrismaClient({ adapter });
+  return { prisma: new PrismaClient({ adapter }), Prisma };
 }
 
 // --- Main ---
 
-const setup = detectPrismaSetup(options?.client, options?.schema);
-let prisma;
+async function main() {
+  const schemaPath = path.isAbsolute(options.schema)
+    ? options.schema
+    : path.join(process.cwd(), options.schema);
+  const setup = detectPrismaSetup(options.client, options.schema);
 
-if (setup.version === 7) {
-  console.log(
-    chalk.cyan(`Detected Prisma 7 at: ${setup.generatedDir}`)
-  );
-  prisma = loadPrisma7(setup.generatedDir);
-} else {
-  prisma = loadPrisma6(setup.p6ClientPath);
+  let loaded;
+  if (setup.version === 7) {
+    console.log(chalk.cyan(`Detected Prisma 7 at: ${setup.generatedDir}`));
+    loaded = await loadPrisma7(setup.generatedDir, schemaPath);
+  } else {
+    loaded = loadClassicClient(setup.p6ClientPath, schemaPath);
+  }
+  const { prisma, Prisma } = loaded;
+
+  // workaround for https://github.com/prisma/prisma/issues/18292
+  prisma[Symbol.for("nodejs.util.inspect.custom")] = "PrismaClient";
+
+  const replServer = repl.start({
+    prompt: "◭ > ",
+    useColors: true,
+  });
+
+  replServer.context.prisma = prisma;
+  if (Prisma) replServer.context.Prisma = Prisma;
+
+  // Inject AI functions
+  const { ai, run } = createAIFunction(replServer, options.schema);
+  replServer.context.ai = ai;
+  replServer.context.run = run;
+
+  replServer.on("exit", async () => {
+    try {
+      await prisma.$disconnect();
+    } finally {
+      process.exit(0);
+    }
+  });
 }
 
-// workaround for https://github.com/prisma/prisma/issues/18292
-prisma[Symbol.for("nodejs.util.inspect.custom")] = "PrismaClient";
-
-const replServer = repl.start({
-  prompt: "◭ > ",
-  useColors: true,
+main().catch((err) => {
+  console.error(chalk.red(err?.stack || String(err)));
+  process.exit(1);
 });
-
-replServer.context.prisma = prisma;
-
-// Inject AI functions
-const { ai, run } = createAIFunction(replServer, options?.schema);
-replServer.context.ai = ai;
-replServer.context.run = run;
